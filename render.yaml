@@ -1,0 +1,38 @@
+# Render Blueprint: Render reads this file and asks you for each value marked "sync: false".
+services:
+  - type: web
+    name: ask-vikash-ai
+    runtime: docker
+    plan: free
+    # region: singapore        # optional: oregon (default), ohio, virginia, frankfurt, singapore
+    healthCheckPath: /status
+    autoDeploy: true
+    envVars:
+      # --- secrets (you'll be asked to paste these)
+      - key: TAVILY_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: ADMIN_TOKEN
+        sync: false
+      - key: NOTIFY_EMAIL
+        sync: false
+      - key: GEMINI_MODEL
+        sync: false
+      # --- settings (edit later under Environment if you like)
+      - key: NOTIFY_TIMEZONE
+        value: Asia/Kolkata
+      - key: BLOG_SKIP_LABELS
+        value: Photography,Poetry,Humor
+      - key: OWN_SITE
+        value: vikashkumarroy.com
+      - key: NOTIFY_MODE
+        value: visitor
+      - key: PAUSE_WHEN_EXHAUSTED
+        value: all
+      - key: MAX_PAGES
+        value: "3"
