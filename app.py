@@ -549,6 +549,22 @@ class Msg(BaseModel):
     content: str = Field(min_length=1, max_length=12000)
 
 
+class ContactIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    email: str = Field(min_length=3, max_length=200)
+    company: str | None = Field(default=None, max_length=150)
+    message: str = Field(min_length=5, max_length=3000)
+    consent: bool = False
+    website: str | None = Field(default=None, max_length=200)  # honeypot: humans never fill this
+    page: str | None = Field(default=None, max_length=500)
+    transcript: list[Msg] = Field(default_factory=list, max_length=12)
+
+
+EMAIL_RE = re.compile(r"^[^@\s<>\"']+@[^@\s<>\"']+\.[a-zA-Z]{2,}$")
+CONTACT_DAILY_LIMIT = env_int("CONTACT_DAILY_LIMIT_PER_IP", 3)
+_contact_hits: dict = defaultdict(deque)
+
+
 class ChatIn(BaseModel):
     messages: list[Msg] = Field(min_length=1, max_length=30)
     page: str | None = Field(default=None, max_length=500)  # blog page the visitor asked from
@@ -602,7 +618,41 @@ async def admin_resume(request: Request):
 async def admin_test_email(request: Request):
     require_admin(request)
     ok = await MON.send_email(f"{BOT_NAME}: test email", MON._wrap("Email alerts are working", "<p>All set.</p>"), "alert")
-    return {"sent": ok, "configured": bool(MON.resend_key and MON.to)}
+    snap = MON.snapshot()
+    return {"sent": ok, "configured": snap["email_configured"], "email_to": snap["email_to"], "error": MON.last_email_error}
+
+
+@app.post("/contact")
+async def contact(body: ContactIn, request: Request):
+    """'Ask Vikash directly': emails the request to the owner (Reply-To = visitor). Works even while paused."""
+    if body.website:  # bot filled the hidden field: pretend success
+        return {"ok": True}
+    if not body.consent:
+        raise HTTPException(status_code=400, detail="Please tick the box to agree to be contacted.")
+    email = body.email.strip()
+    if not EMAIL_RE.match(email):
+        raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+    ip = client_ip(request)
+    now = time.time()
+    hits = _contact_hits[ip]
+    while hits and now - hits[0] > 86400:
+        hits.popleft()
+    if len(hits) >= CONTACT_DAILY_LIMIT:
+        raise HTTPException(status_code=429, detail="You've already sent several requests today. Vikash will be in touch.")
+    if not MON.email_ready():
+        raise HTTPException(status_code=503, detail="Direct requests aren't available right now. Please try again later.")
+    lead = {
+        "name": re.sub(r"[\r\n]+", " ", body.name).strip(),
+        "email": email,
+        "company": re.sub(r"[\r\n]+", " ", body.company or "").strip(),
+        "message": body.message.strip(),
+        "page": body.page or "",
+        "transcript": [m.model_dump() for m in body.transcript],
+    }
+    if not await MON.send_lead(lead, ip):
+        raise HTTPException(status_code=503, detail="Sorry, your message couldn't be sent. Please try again later.")
+    hits.append(now)
+    return {"ok": True}
 
 
 @app.post("/admin/reindex")

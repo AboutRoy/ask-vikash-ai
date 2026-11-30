@@ -91,6 +91,7 @@ class Monitor:
         self.llm: dict = {}
         self.pause = None
         self.alerted: set = set()
+        self.last_email_error = None
         self.geo_cache: dict = {}
         self._new_day()
 
@@ -105,6 +106,7 @@ class Monitor:
         self.visitors: set = set()
         self.questions = 0
         self.failed = 0
+        self.leads = 0
         self.locations: Counter = Counter()
         self.recent: deque = deque(maxlen=30)
         self.digest_sent = False
@@ -166,29 +168,81 @@ class Monitor:
         return loc
 
     # ------------------------------------------------------------------ email
-    async def send_email(self, subject: str, body_html: str, kind: str) -> bool:
-        if not (self.resend_key and self.to and self.client):
+    def email_ready(self) -> bool:
+        return bool(self.resend_key and self.to and self.client)
+
+    async def send_email(self, subject: str, body_html: str, kind: str, reply_to: str | None = None) -> bool:
+        if not self.email_ready():
+            self.last_email_error = "RESEND_API_KEY or NOTIFY_EMAIL is not set"
             return False
         self._roll()
         if self.emails >= 95 or (kind == "visitor" and self.visitor_emails >= self.visitor_cap):
+            self.last_email_error = "daily email cap reached"
             return False
+        payload = {"from": self.sender, "to": [self.to], "subject": re.sub(r"\s+", " ", subject)[:150], "html": body_html}
+        if reply_to:
+            payload["reply_to"] = reply_to  # pressing Reply answers the visitor directly
         try:
             r = await self.client.post(
                 "https://api.resend.com/emails",
                 headers={"Authorization": f"Bearer {self.resend_key}"},
-                json={"from": self.sender, "to": [self.to], "subject": re.sub(r"\s+", " ", subject)[:150], "html": body_html},
+                json=payload,
                 timeout=15,
             )
         except httpx.HTTPError as e:
-            log(email_error=type(e).__name__)
+            self.last_email_error = f"network error: {type(e).__name__}"
+            log(email_error=self.last_email_error)
             return False
         if r.status_code in (200, 201, 202):
             self.emails += 1
+            self.last_email_error = None
             if kind == "visitor":
                 self.visitor_emails += 1
             return True
-        log(email_error=r.status_code, detail=r.text[:200])
+        try:
+            detail = r.json().get("message") or r.text
+        except ValueError:
+            detail = r.text
+        self.last_email_error = f"Resend HTTP {r.status_code}: {detail}"[:300]
+        log(email_error=self.last_email_error)
         return False
+
+    async def send_lead(self, lead: dict, ip: str) -> bool:
+        """'Ask Vikash directly' request from the chat: emailed to the owner with Reply-To set to the visitor."""
+        self._roll()
+        loc = await self.locate(ip)
+        rows = [
+            ("Name", lead["name"]),
+            ("Email", lead["email"]),
+            ("Company", lead.get("company") or "-"),
+            ("From (approx.)", f"{loc['label']} {loc['flag']}".strip()),
+            ("Page", lead.get("page") or "-"),
+            ("When", datetime.now(self.tz).strftime("%d %b %Y %H:%M %Z")),
+            ("Consent", "Agreed to be contacted by email about this request"),
+        ]
+        table = "<table>" + "".join(
+            f"<tr><td style='padding:3px 10px 3px 0;color:#666;vertical-align:top'>{html.escape(k)}</td>"
+            f"<td>{html.escape(str(v))}</td></tr>" for k, v in rows
+        ) + "</table>"
+        msg = html.escape(lead["message"]).replace("\n", "<br>")
+        convo = "".join(
+            f"<p style='margin:6px 0'><b>{'Visitor' if m['role'] == 'user' else 'AI'}:</b> "
+            f"{html.escape(m['content'][:1200]).replace(chr(10), '<br>')}</p>"
+            for m in lead.get("transcript", [])[-6:]
+        )
+        inner = (
+            f"<p style='font-size:15px'><b>Reply to this email to answer {html.escape(lead['name'])} directly.</b></p>"
+            f"{table}<h3 style='margin:16px 0 6px'>Their message</h3>"
+            f"<div style='background:#f6f8fb;border-left:3px solid #0b5cad;padding:10px'>{msg}</div>"
+            + (f"<h3 style='margin:16px 0 6px'>Their chat with the assistant</h3>{convo}" if convo else "")
+        )
+        who = lead["name"] + (f" ({lead['company']})" if lead.get("company") else "")
+        ok = await self.send_email(f"💼 Ask Vikash: request from {who}, {loc['label']}",
+                                   self._wrap("New direct request from your blog", inner), "lead", reply_to=lead["email"])
+        if ok:
+            self.leads += 1
+            log(lead={"location": loc["label"], "company": lead.get("company") or "", "page": lead.get("page") or ""})
+        return ok
 
     def _usage_rows(self) -> list:
         rows = []
@@ -273,7 +327,7 @@ class Monitor:
         )
         inner = (
             f"<p><b>{self.questions}</b> questions from <b>{len(self.visitors)}</b> visitors today "
-            f"({self.failed} failed).</p><p><b>Top locations:</b> {top}</p>"
+            f"({self.failed} failed). <b>{self.leads}</b> direct requests.</p><p><b>Top locations:</b> {top}</p>"
             f"<h3 style='margin:14px 0 6px'>Latest questions</h3><ol>{items or '<li>none</li>'}</ol>"
         )
         return self._wrap(f"{self.bot}: daily summary for {self.day}", inner)
@@ -426,7 +480,7 @@ class Monitor:
             now = datetime.now(self.tz)
             if self.mode != "off" and now.hour == self.digest_hour and not self.digest_sent:
                 self.digest_sent = True
-                if self.questions or self.pause:
+                if self.questions or self.pause or self.leads:
                     await self.send_email(
                         f"{self.bot} daily summary: {self.questions} questions, {len(self.visitors)} visitors",
                         self._digest_html(), "digest",
@@ -443,11 +497,13 @@ class Monitor:
             "today": {
                 "date": self.day, "questions": self.questions, "failed": self.failed,
                 "visitors": len(self.visitors), "locations": dict(self.locations.most_common(20)),
-                "emails_sent": self.emails,
+                "emails_sent": self.emails, "direct_requests": self.leads,
             },
             "usage": dict(self._usage_rows()),
             "recent": list(self.recent),
             "email_configured": bool(self.resend_key and self.to),
+            "email_to": (self.to[:2] + "***" + self.to[self.to.find("@"):]) if "@" in self.to else "",
+            "last_email_error": self.last_email_error,
             "notify_mode": self.mode,
             "pause_policy": self.policy,
         }

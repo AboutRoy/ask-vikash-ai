@@ -137,6 +137,18 @@ privacy policy too. VPN users show the VPN's location.
 While paused, the chat shows **"This page is not available until further notice."** (`PAUSED_MESSAGE`), no API
 calls are made, and you get an email. It resumes automatically when the limit resets.
 
+## "Ask Vikash directly" requests
+
+A link above the chat box ("Need hands-on help? 📩 Ask Vikash directly") opens a short form: name, work email,
+company (optional), message and a consent tick-box. It's prefilled with the visitor's last question. You get an
+email with their message, approximate location, the page they were on and their chat with the assistant.
+**Press Reply in your email app to answer them directly.**
+
+- It keeps working while the AI is paused, so you never lose a lead.
+- Spam protection: a hidden bot trap and a limit of 3 requests per visitor per day (`CONTACT_DAILY_LIMIT_PER_IP`).
+- To hide the link, add `data-contact="off"` to the script tag. To change its text, use `data-contact-label="..."`.
+- `/admin/stats` shows today's `direct_requests`, and the daily summary counts them too.
+
 ## Admin commands (PowerShell, using `$SPACE` and `$H` from Step 4)
 
 ```powershell
@@ -198,7 +210,7 @@ After changing a variable, Render restarts the service automatically.
 | Widget button doesn't appear | Check the script address opens in a browser; make sure the gadget is saved |
 | "Network error" in the chat | The service was waking up; try again in a minute. Otherwise add your blog address to `ALLOWED_ORIGINS` |
 | "busy or hit a free-tier limit" | Logs show `llm_error ... 429`: limit reached; the Gemini backup should take over |
-| No emails | Run the test-email command; `NOTIFY_EMAIL` must be your Resend sign-up address; look for `email_error` in Logs |
+| No emails | Run the test-email command: its `error` field gives Resend's exact reason. `NOTIFY_EMAIL` must be your Resend sign-up address |
 | Location "Unknown" | The lookup service was unreachable; answers still work |
 | Paused but limits should have reset | Run the resume command, then check stats |
 | Out of memory / restarts | Set `EMBEDDINGS=off` |

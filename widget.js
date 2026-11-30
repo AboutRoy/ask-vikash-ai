@@ -3,6 +3,7 @@
  * Embed:  <script src="https://YOUR-SERVICE.onrender.com/widget.js" defer></script>
  * Inline mode (e.g. on a dedicated "Ask AI" page): add <div id="vkr-ai-inline"></div> above the script tag.
  * Optional attributes on the script tag: data-title="..." data-button="..." data-position="left"
+ *   data-contact="off" hides the "Ask Vikash directly" link; data-contact-label="..." changes its text
  */
 (function () {
   if (window.__vkrAiLoaded) return;
@@ -18,6 +19,8 @@
   var BUTTON = script.getAttribute("data-button") || "💬 Ask Vikash AI";
   var LEFT = script.getAttribute("data-position") === "left";
   var STORE = "vkr-ai-chat-v1";
+  var CONTACT_ON = script.getAttribute("data-contact") !== "off";
+  var CONTACT_LABEL = script.getAttribute("data-contact-label") || "Need hands-on help? \uD83D\uDCE9 Ask Vikash directly";
   var SUGGESTIONS = [
     "Design: how many Cloud Connectors per resource location?",
     "Deploy: steps to create an MCS machine catalog on Azure",
@@ -64,6 +67,17 @@
     ".vkr-ai-form button:disabled{opacity:.5;cursor:default}",
     ".vkr-ai-foot{font-size:11px;color:#8a93a3;text-align:center;padding:0 10px 8px;background:#fff}",
     ".vkr-ai-off{margin:40px 12px;text-align:center;color:#1d2430}.vkr-ai-off b{display:block;font-size:16px;margin-bottom:6px}",
+    ".vkr-ai-cta{background:#f0f6ff;border-top:1px solid #e3e7ee;text-align:center;padding:7px 10px;font-size:13px}",
+    ".vkr-ai-cta a{color:#0b5cad;font-weight:600;text-decoration:none;cursor:pointer}",
+    ".vkr-ai-lead{background:#fff;border:1px solid #cfd8e6;border-radius:12px;padding:12px;margin:0 0 12px}",
+    ".vkr-ai-lead b{display:block;margin-bottom:6px}.vkr-ai-lead p{margin:0 0 8px;font-size:13px;color:#4a5363}",
+    ".vkr-ai-lead input[type=text],.vkr-ai-lead input[type=email],.vkr-ai-lead textarea{width:100%;border:1px solid #cfd8e6;border-radius:8px;padding:7px 9px;font-size:13.5px;margin:0 0 7px;color:#1d2430;background:#fff}",
+    ".vkr-ai-lead textarea{height:90px;resize:vertical}",
+    ".vkr-ai-lead label{display:flex;gap:6px;align-items:flex-start;font-size:12px;color:#4a5363;margin:2px 0 8px}",
+    ".vkr-ai-lead .vkr-hp{position:absolute;left:-9999px;width:1px;height:1px;opacity:0}",
+    ".vkr-ai-lead .vkr-row{display:flex;gap:8px}.vkr-ai-lead button{border:0;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer}",
+    ".vkr-ai-lead .vkr-go{background:#0b5cad;color:#fff}.vkr-ai-lead .vkr-no{background:#eef1f5;color:#1d2430}",
+    ".vkr-ai-lead .vkr-err{color:#b00020;font-size:12.5px;margin:0 0 6px}",
     "@media (max-width:520px){.vkr-ai-panel:not(.vkr-inline-panel){right:0;left:0;bottom:0;width:100vw;max-width:100vw;height:100vh;max-height:100vh;border-radius:0}}"
   ].join("");
   var style = document.createElement("style");
@@ -146,7 +160,13 @@
   var foot = el("div", "vkr-ai-foot", "AI answers from this blog and public web sources. Verify before changing production.<br>" +
     "Questions and approximate location (city/country) are logged to improve this service.<br>" +
     "Independent project, not affiliated with Citrix or Cloud Software Group. Citrix® is a trademark of Cloud Software Group, Inc.");
-  panel.appendChild(head); panel.appendChild(log); panel.appendChild(form); panel.appendChild(foot);
+  var cta = el("div", "vkr-ai-cta");
+  var ctaLink = el("a", null, esc(CONTACT_LABEL));
+  ctaLink.setAttribute("role", "button"); ctaLink.tabIndex = 0;
+  cta.appendChild(ctaLink);
+  panel.appendChild(head); panel.appendChild(log);
+  if (CONTACT_ON) panel.appendChild(cta);
+  panel.appendChild(form); panel.appendChild(foot);
   root.appendChild(panel);
 
   var openBtn = null;
@@ -165,9 +185,9 @@
   var busy = false;
   var unavailable = false;
   function setUnavailable(msg) {
-    unavailable = true;
+    unavailable = true; leadOpen = null;
     log.innerHTML = '<div class="vkr-ai-off"><b>⚠️ ' + esc(msg || "This page is not available until further notice.") +
-      "</b>Please check back later.</div>";
+      "</b>Please check back later." + (CONTACT_ON ? " You can still send your question to Vikash using the link below." : "") + "</div>";
     input.disabled = true; send.disabled = true;
     input.placeholder = "Temporarily unavailable";
   }
@@ -191,7 +211,7 @@
   }
   function scroll() { log.scrollTop = log.scrollHeight; }
   function welcome() {
-    log.innerHTML = "";
+    log.innerHTML = ""; leadOpen = null;
     var w = addBot();
     w.innerHTML = "<p>Hi! I search <strong>Vikash's blog posts</strong> and the web (Citrix docs and KBs, Microsoft/AWS/GCP docs, " +
       "expert blogs) and give you one consolidated answer with sources. Ask about <strong>design, deployment or " +
@@ -280,6 +300,59 @@
         busy = false; send.disabled = false; input.focus(); scroll();
       });
   }
+
+  // ------------------------------------------------------------------ "Ask Vikash directly" form
+  var leadOpen = null;
+  function lastQuestion() {
+    for (var i = history.length - 1; i >= 0; i--) if (history[i].role === "user") return history[i].content;
+    return "";
+  }
+  function openLead() {
+    if (leadOpen) { leadOpen.scrollIntoView({ behavior: "smooth", block: "nearest" }); return; }
+    var card = el("div", "vkr-ai-lead");
+    card.innerHTML = "<b>\uD83D\uDCE9 Ask Vikash directly</b>" +
+      "<p>Describe your problem and Vikash will reply to you by email. Your chat with the assistant is included so you don't have to repeat yourself.</p>" +
+      '<div class="vkr-err" style="display:none"></div>' +
+      '<input type="text" name="name" placeholder="Your name" maxlength="100">' +
+      '<input type="email" name="email" placeholder="Work email" maxlength="200">' +
+      '<input type="text" name="company" placeholder="Company (optional)" maxlength="150">' +
+      '<textarea name="message" maxlength="3000" placeholder="What do you need help with? Environment, versions, what you have tried..."></textarea>' +
+      '<input type="text" name="website" class="vkr-hp" tabindex="-1" autocomplete="off" aria-hidden="true">' +
+      '<label><input type="checkbox" name="consent"> I agree that Vikash may contact me by email about this request.</label>' +
+      '<div class="vkr-row"><button type="button" class="vkr-go">Send to Vikash</button><button type="button" class="vkr-no">Cancel</button></div>';
+    var q = function (n) { return card.querySelector('[name="' + n + '"]'); };
+    var err = card.querySelector(".vkr-err");
+    var lq = lastQuestion();
+    if (lq) q("message").value = lq;
+    function fail(m) { err.textContent = m; err.style.display = "block"; }
+    card.querySelector(".vkr-no").onclick = function () { card.remove(); leadOpen = null; };
+    card.querySelector(".vkr-go").onclick = function () {
+      var name = q("name").value.trim(), email = q("email").value.trim(), message = q("message").value.trim();
+      if (!name) return fail("Please enter your name.");
+      if (!/^[^@\s]+@[^@\s]+\.[a-zA-Z]{2,}$/.test(email)) return fail("Please enter a valid email address.");
+      if (message.length < 5) return fail("Please describe what you need help with.");
+      if (!q("consent").checked) return fail("Please tick the box so Vikash can reply to you.");
+      var btn = card.querySelector(".vkr-go"); btn.disabled = true; btn.textContent = "Sending\u2026"; err.style.display = "none";
+      var transcript = history.slice(-6).map(function (m) { return { role: m.role, content: String(m.content).slice(0, 4000) }; });
+      fetch(BASE + "/contact", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: name, email: email, company: q("company").value.trim(), message: message,
+          consent: true, website: q("website").value, page: location.origin + location.pathname, transcript: transcript }) })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, j: j }; }); })
+        .then(function (res) {
+          if (!res.ok) { btn.disabled = false; btn.textContent = "Send to Vikash";
+            return fail(typeof res.j.detail === "string" ? res.j.detail : "Couldn't send. Please try again."); }
+          card.innerHTML = "<b>\u2705 Sent!</b><p>Thanks, " + esc(name) + ". Vikash will reply to <strong>" + esc(email) +
+            "</strong> by email.</p>";
+          leadOpen = null;
+        })
+        .catch(function () { btn.disabled = false; btn.textContent = "Send to Vikash"; fail("Network error. Please try again."); });
+    };
+    log.appendChild(card); leadOpen = card;
+    card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    q(lq ? "name" : "message").focus();
+  }
+  ctaLink.onclick = openLead;
+  ctaLink.onkeydown = function (e) { if (e.key === "Enter") openLead(); };
 
   form.addEventListener("submit", submit);
   input.addEventListener("keydown", function (e) {
